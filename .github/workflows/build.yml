@@ -1,0 +1,96 @@
+name: Build SchizoGram v4.0 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Upgrade Persian Font to Vazirmatn
+        run: |
+          mkdir -p android/app/src/main/res/font
+          curl -fsSL "https://github.com/rastikerdar/vazirmatn/raw/master/fonts/ttf/Vazirmatn-Regular.ttf" -o /tmp/vr.ttf && mv /tmp/vr.ttf android/app/src/main/res/font/vazir_regular.ttf || true
+          curl -fsSL "https://github.com/rastikerdar/vazirmatn/raw/master/fonts/ttf/Vazirmatn-Bold.ttf" -o /tmp/vb.ttf && mv /tmp/vb.ttf android/app/src/main/res/font/vazir_bold.ttf || true
+
+      - name: Bundle Authentic iPhone (Apple) Emojis
+        run: |
+          python3 - << 'PYEOF'
+          import concurrent.futures, json, os, urllib.request
+          out_dir = "android/app/src/main/assets/ios_emojis"
+          os.makedirs(out_dir, exist_ok=True)
+          emojis = [
+              ("😂","1f602"),("🤣","1f923"),("😊","1f60a"),("😍","1f60d"),("🥰","1f970"),("😘","1f618"),
+              ("😁","1f601"),("😅","1f605"),("😉","1f609"),("😎","1f60e"),("🤩","1f929"),("🥳","1f973"),
+              ("😏","1f60f"),("😒","1f612"),("🙄","1f644"),("😌","1f60c"),("😔","1f614"),("😢","1f622"),
+              ("😭","1f62d"),("😤","1f624"),("😡","1f621"),("🤯","1f92f"),("😳","1f633"),("🥵","1f975"),
+              ("🥶","1f976"),("😱","1f631"),("😰","1f630"),("🤗","1f917"),("🤔","1f914"),("🤭","1f92d"),
+              ("🤫","1f92b"),("🤥","1f925"),("😐","1f610"),("😑","1f611"),("😬","1f62c"),("🤤","1f924"),
+              ("😴","1f634"),("🤢","1f922"),("🤮","1f92e"),("🤧","1f927"),("😇","1f607"),("🤠","1f920"),
+              ("🤡","1f921"),("👻","1f47b"),("💀","1f480"),("😈","1f608"),("👽","1f47d"),("🤖","1f916"),
+              ("❤️","2764-fe0f"),("🩷","1fa77"),("🧡","1f9e1"),("💛","1f49b"),("💚","1f49a"),("💙","1f499"),
+              ("💜","1f49c"),("🖤","1f5a4"),("🤍","1f90d"),("💔","1f494"),("❣️","2763-fe0f"),("💕","1f495"),
+              ("💞","1f49e"),("💖","1f496"),("💘","1f498"),("💯","1f4af"),("🔥","1f525"),("✨","2728"),
+              ("⭐","2b50"),("🌟","1f31f"),("💫","1f4ab"),("💥","1f4a5"),("🎉","1f389"),("🎊","1f38a"),
+              ("👍","1f44d"),("👎","1f44e"),("👏","1f44f"),("🙌","1f64c"),("🙏","1f64f"),("🤝","1f91d"),
+              ("💪","1f4aa"),("✌️","270c-fe0f"),("🤞","1f91e"),("🤟","1f91f"),("👌","1f44c"),("🫡","1fae1"),
+              ("🫶","1faf6"),("👀","1f440"),("👑","1f451"),("💎","1f48e"),("⚡","26a1"),("☀️","2600-fe0f"),
+              ("🌙","1f319"),("🌈","1f308"),("🌹","1f339"),("🦋","1f98b"),("🐶","1f436"),("🐱","1f431"),
+              ("🦁","1f981"),("🚀","1f680"),("🎮","1f3ae"),("🎵","1f3b5"),("☕","2615"),("🍕","1f355"),
+              ("🍔","1f354"),("🍩","1f369"),("🍾","1f37e"),("⚽","26bd"),("🏆","1f3c6"),("💰","1f4b0"),
+              ("💸","1f4b8"),("📱","1f4f1"),("💻","1f4bb"),("📸","1f4f8"),("🔒","1f512"),("🔑","1f511"),
+              ("✅","2705"),("❌","274c"),("⁉️","2049-fe0f"),("😮","1f62e"),("🫠","1fae0"),("🥹","1f979")
+          ]
+          base = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64"
+          def fetch(item):
+              ch, code = item
+              url = f"{base}/{code}.png"
+              dest = os.path.join(out_dir, f"{code}.png")
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      data = r.read()
+                      if data:
+                          open(dest, "wb").write(data)
+                          return {"ch": ch, "code": code, "file": f"{code}.png"}
+              except Exception:
+                  pass
+              return None
+          results = []
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+              for res in ex.map(fetch, emojis):
+                  if res:
+                      results.append(res)
+          open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8").write(json.dumps(results, ensure_ascii=False))
+          print(f"Downloaded {len(results)}/{len(emojis)} authentic Apple iPhone emojis.")
+          PYEOF
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchizoGram-v4.0-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
