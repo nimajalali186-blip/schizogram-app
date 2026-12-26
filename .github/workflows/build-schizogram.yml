@@ -1,0 +1,82 @@
+name: Build SchizoGram Official (Teamgram)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      server_host:
+        description: 'Custom Iran server IP or domain (leave blank for FREE Teamgram Test Server)'
+        required: false
+        default: ''
+      server_port:
+        description: 'Teamgram server port (default 10443)'
+        required: false
+        default: '10443'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Free Disk Space for Official Telegram Build
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk/*
+          df -h
+
+      - name: Checkout SchizoGram Patch Kit
+        uses: actions/checkout@v4
+        with:
+          path: schizogram-kit
+
+      - name: Clone Official teamgram-android (teamgram2)
+        run: |
+          git clone --depth 1 --branch teamgram2 https://github.com/teamgram/teamgram-android.git teamgram-android
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Required Android NDK, CMake & Ninja
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ninja-build
+          NDK_VER=$(grep -Eo 'ndkVersion\s*=?\s*["'\''][0-9.]+["'\'']' teamgram-android/TMessagesProj/build.gradle | head -n1 | grep -Eo '[0-9.]+' || echo "21.4.7075529")
+          CMAKE_VER=$(grep -Eo 'version\s+["'\''][0-9.]+["'\'']' teamgram-android/TMessagesProj/build.gradle | head -n1 | grep -Eo '[0-9.]+' || echo "3.22.1")
+          echo "Detected NDK: $NDK_VER | CMake: $CMAKE_VER"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;$NDK_VER" "cmake;$CMAKE_VER"
+
+      - name: Apply SchizoGram Branding, Icon & Server Patch
+        env:
+          SERVER_HOST: ${{ github.event.inputs.server_host }}
+          SERVER_PORT: ${{ github.event.inputs.server_port || '10443' }}
+        run: |
+          python3 schizogram-kit/scripts/patch_schizogram.py teamgram-android schizogram-kit
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Official SchizoGram Debug APK
+        working-directory: teamgram-android
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx5120m -XX:MaxMetaspaceSize=1024m"
+
+      - name: Prepare Output APK
+        run: |
+          mkdir -p out
+          APK_PATH=$(find teamgram-android/TMessagesProj_App/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Built APK: $APK_PATH"
+          cp "$APK_PATH" out/SchizoGram-Official.apk
+          ls -lh out/SchizoGram-Official.apk
+
+      - name: Upload SchizoGram-Official.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchizoGram-Official-APK
+          path: out/SchizoGram-Official.apk
+          retention-days: 30
