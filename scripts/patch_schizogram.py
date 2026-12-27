@@ -1,31 +1,27 @@
 #!/usr/bin/env python3
-"""
-Patches the official teamgram/teamgram-android source into SchizoGram:
-1. Rebrands AppName strings to SchizoGram (English + Persian).
-2. Replaces all launcher icons & adaptive icons with SchizoGram's custom avatar.
-3. Optionally patches ConnectionsManager.cpp to point to a custom Iran teamgram-server host/port.
-"""
-import os
-import re
-import shutil
-import sys
+import os, re, shutil, struct, sys, zlib
 from pathlib import Path
 
 APP_NAME = "SchizoGram"
+CUSTOM_PKG = "com.schizogram.messenger"
 REPO_ROOT = Path(sys.argv[1]).resolve()
 KIT_ROOT = Path(sys.argv[2]).resolve()
+BUILD_MODE = os.environ.get("BUILD_MODE", "telegram").strip()
 SERVER_HOST = os.environ.get("SERVER_HOST", "").strip()
 SERVER_PORT = os.environ.get("SERVER_PORT", "10443").strip() or "10443"
 
-print(f"[SchizoGram Patcher] Repo: {REPO_ROOT}")
-print(f"[SchizoGram Patcher] Kit : {KIT_ROOT}")
-print(f"[SchizoGram Patcher] Custom Server: {SERVER_HOST or '(default Teamgram Test Server)'}:{SERVER_PORT}")
+if BUILD_MODE == "telegram":
+    gp = REPO_ROOT / "gradle.properties"
+    if gp.exists():
+        txt = gp.read_text(encoding="utf-8")
+        txt = re.sub(r'^APP_PACKAGE=.*$', f'APP_PACKAGE={CUSTOM_PKG}', txt, flags=re.M)
+        gp.write_text(txt, encoding="utf-8")
+    for gs in REPO_ROOT.rglob("google-services.json"):
+        txt = gs.read_text(encoding="utf-8")
+        if "org.telegram.messenger" in txt:
+            gs.write_text(txt.replace("org.telegram.messenger", CUSTOM_PKG), encoding="utf-8")
 
-# ---------------------------------------------------------------------------
-# 1. Rebrand AppName in strings.xml
-# ---------------------------------------------------------------------------
-target_keys = ("AppName", "AppNameBeta", "AppNameShort", "AppNameRelease")
-patched_xml = 0
+target_keys = ("AppName", "AppNameBeta", "AppNameShort", "AppNameRelease", "Page1Title")
 for xml_path in REPO_ROOT.rglob("strings.xml"):
     if "/build/" in str(xml_path):
         continue
@@ -35,30 +31,24 @@ for xml_path in REPO_ROOT.rglob("strings.xml"):
         continue
     new_text = text
     for key in target_keys:
-        new_text = re.sub(
-            rf'(<string\s+name="{key}"[^>]*>)([^<]*)(</string>)',
-            rf'\1{APP_NAME}\3',
-            new_text,
-        )
+        new_text = re.sub(rf'(<string\s+name="{key}"[^>]*>)([^<]*)(</string>)', rf'\1{APP_NAME}\3', new_text)
+    new_text = new_text.replace("Teamgram", APP_NAME)
     if new_text != text:
         xml_path.write_text(new_text, encoding="utf-8")
-        patched_xml += 1
 
-print(f"[SchizoGram Patcher] Rebranded AppName in {patched_xml} strings.xml files.")
+def _transparent_png() -> bytes:
+    def _chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x00\x00\x00\x00")
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
 
-# ---------------------------------------------------------------------------
-# 2. Replace Launcher Icons across all modules
-# ---------------------------------------------------------------------------
 icons_root = KIT_ROOT / "assets/icons"
 densities = ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]
+res_dirs = [REPO_ROOT / m / "src/main/res" for m in ("TMessagesProj", "TMessagesProj_App", "TMessagesProj_AppStandalone") if (REPO_ROOT / m / "src/main/res").exists()]
+round_avatar = icons_root / "xxxhdpi/ic_launcher_round.png"
+transparent_bytes = _transparent_png()
 
-res_dirs = []
-for mod in ["TMessagesProj", "TMessagesProj_App", "TMessagesProj_AppStandalone"]:
-    p = REPO_ROOT / mod / "src/main/res"
-    if p.exists():
-        res_dirs.append(p)
-
-replaced_icons = 0
 for res_dir in res_dirs:
     for density in densities:
         src_sq = icons_root / density / "ic_launcher.png"
@@ -68,72 +58,42 @@ for res_dir in res_dirs:
             if not target_dir.exists():
                 continue
             for fname in ("ic_launcher.png", "ic_launcher_dr.png", "ic_launcher_beta.png", "icon.png"):
-                dst = target_dir / fname
-                if dst.exists():
-                    shutil.copy2(src_sq, dst)
-                    replaced_icons += 1
+                if (target_dir / fname).exists():
+                    shutil.copy2(src_sq, target_dir / fname)
             for fname in ("ic_launcher_round.png", "ic_launcher_round_dr.png"):
-                dst = target_dir / fname
-                if dst.exists():
-                    shutil.copy2(src_rd, dst)
-                    replaced_icons += 1
-            # Also copy adaptive foreground PNG into drawable-xxxhdpi/nodpi if referenced
-            fg_dst = target_dir / "ic_launcher_foreground.png"
-            if fg_dst.exists():
-                shutil.copy2(icons_root / "ic_launcher_foreground.png", fg_dst)
-                replaced_icons += 1
+                if (target_dir / fname).exists():
+                    shutil.copy2(src_rd, target_dir / fname)
+            if (target_dir / "ic_launcher_foreground.png").exists():
+                shutil.copy2(icons_root / "ic_launcher_foreground.png", target_dir / "ic_launcher_foreground.png")
 
-    # Ensure adaptive icon foreground drawable exists in drawable-nodpi
     nodpi = res_dir / "drawable-nodpi"
     nodpi.mkdir(parents=True, exist_ok=True)
     shutil.copy2(icons_root / "ic_launcher_foreground.png", nodpi / "schizogram_adaptive_fg.png")
 
-    # Override mipmap-anydpi-v26 adaptive launcher XMLs cleanly so Android 8-16 shows SchizoGram avatar
     anydpi = res_dir / "mipmap-anydpi-v26"
     if anydpi.exists():
-        adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/schizogram_adaptive_fg" />
-    <foreground android:drawable="@drawable/schizogram_adaptive_fg" />
-</adaptive-icon>
-"""
+        adaptive_xml = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@drawable/schizogram_adaptive_fg" />\n    <foreground android:drawable="@drawable/schizogram_adaptive_fg" />\n</adaptive-icon>\n'
         for xml_name in ("ic_launcher.xml", "ic_launcher_round.xml", "ic_launcher_dr.xml"):
-            target_xml = anydpi / xml_name
-            if target_xml.exists():
-                target_xml.write_text(adaptive_xml, encoding="utf-8")
-                replaced_icons += 1
+            if (anydpi / xml_name).exists():
+                (anydpi / xml_name).write_text(adaptive_xml, encoding="utf-8")
 
-print(f"[SchizoGram Patcher] Replaced {replaced_icons} launcher icon assets.")
+    for png in res_dir.rglob("*.png"):
+        name = png.name.lower()
+        if any(k in name for k in ("intro_tg_sphere", "logo_middle")):
+            shutil.copy2(round_avatar, png)
+        elif "intro_tg_plane" in name:
+            png.write_bytes(transparent_bytes)
 
-# ---------------------------------------------------------------------------
-# 3. Optional: Patch ConnectionsManager.cpp for custom Iran teamgram-server
-# ---------------------------------------------------------------------------
-if SERVER_HOST:
+if BUILD_MODE == "teamgram" and SERVER_HOST:
     conn_cpp = REPO_ROOT / "TMessagesProj/jni/tgnet/ConnectionsManager.cpp"
-    if not conn_cpp.exists():
-        print(f"[SchizoGram Patcher] WARNING: {conn_cpp} not found!")
-    else:
+    if conn_cpp.exists():
         cpp_text = conn_cpp.read_text(encoding="utf-8")
-        # Teamgram patches initDatacenters() with addAddressAndPort("...", 10443, ...)
-        # Replace IPv4/host literals inside addAddressAndPort(...) calls within initDatacenters()
         init_idx = cpp_text.find("void ConnectionsManager::initDatacenters()")
         if init_idx != -1:
             end_idx = cpp_text.find("\nvoid ConnectionsManager::", init_idx + 10)
             if end_idx == -1:
                 end_idx = len(cpp_text)
             block = cpp_text[init_idx:end_idx]
-            new_block, count = re.subn(
-                r'(addAddressAndPort\(\s*")([^"]+)("\s*,\s*)(\d+)',
-                rf'\g<1>{SERVER_HOST}\g<3>{SERVER_PORT}',
-                block,
-            )
+            new_block, count = re.subn(r'(addAddressAndPort\(\s*")([^"]+)("\s*,\s*)(\d+)', rf'\g<1>{SERVER_HOST}\g<3>{SERVER_PORT}', block)
             if count > 0:
-                cpp_text = cpp_text[:init_idx] + new_block + cpp_text[end_idx:]
-                conn_cpp.write_text(cpp_text, encoding="utf-8")
-                print(f"[SchizoGram Patcher] Patched {count} datacenter address(es) -> {SERVER_HOST}:{SERVER_PORT}")
-            else:
-                print("[SchizoGram Patcher] WARNING: No addAddressAndPort() calls matched in initDatacenters().")
-        else:
-            print("[SchizoGram Patcher] WARNING: initDatacenters() not found in ConnectionsManager.cpp.")
-else:
-    print("[SchizoGram Patcher] Keeping default Teamgram Test Server (free test mode).")
+                conn_cpp.write_text(cpp_text[:init_idx] + new_block + cpp_text[end_idx:], encoding="utf-8")

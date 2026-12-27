@@ -1,12 +1,20 @@
-name: Build SchizoGram Official (Teamgram)
+name: Build SchizoGram Official
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'telegram = real Telegram servers | teamgram = your own Iran server'
+        required: false
+        default: 'telegram'
+        type: choice
+        options:
+          - telegram
+          - teamgram
       server_host:
-        description: 'Custom Iran server IP or domain (leave blank for FREE Teamgram Test Server)'
+        description: 'Custom Iran server IP or domain (only for teamgram mode)'
         required: false
         default: ''
       server_port:
@@ -30,9 +38,13 @@ jobs:
         with:
           path: schizogram-kit
 
-      - name: Clone Official teamgram-android (teamgram2)
+      - name: Clone Official Telegram Source
+        env:
+          BUILD_MODE: ${{ github.event.inputs.mode || 'telegram' }}
         run: |
-          git clone --depth 1 --branch teamgram2 https://github.com/teamgram/teamgram-android.git teamgram-android
+          if [ "$BUILD_MODE" = "teamgram" ]; then BRANCH="teamgram2"; else BRANCH="master"; fi
+          echo "Cloning branch=$BRANCH (mode=$BUILD_MODE)"
+          git clone --depth 1 --branch "$BRANCH" https://github.com/teamgram/teamgram-android.git teamgram-android
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -46,15 +58,14 @@ jobs:
           sudo apt-get install -y ninja-build
           NDK_VER=$(grep -Eo 'ndkVersion\s*=?\s*["'\''][0-9.]+["'\'']' teamgram-android/TMessagesProj/build.gradle | head -n1 | grep -Eo '[0-9.]+' || echo "21.4.7075529")
           CMAKE_VER=$(grep -Eo 'version\s+["'\''][0-9.]+["'\'']' teamgram-android/TMessagesProj/build.gradle | head -n1 | grep -Eo '[0-9.]+' || echo "3.22.1")
-          echo "Detected NDK: $NDK_VER | CMake: $CMAKE_VER"
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           CMAKE_PKG=$($ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --list 2>/dev/null | grep -oE "cmake;${CMAKE_VER}[0-9.]*" | head -n 1 || true)
           [ -z "$CMAKE_PKG" ] && CMAKE_PKG="cmake;3.22.1"
-          echo "Installing: ndk;$NDK_VER and $CMAKE_PKG"
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;$NDK_VER" "$CMAKE_PKG"
 
       - name: Apply SchizoGram Branding, Icon & Server Patch
         env:
+          BUILD_MODE: ${{ github.event.inputs.mode || 'telegram' }}
           SERVER_HOST: ${{ github.event.inputs.server_host }}
           SERVER_PORT: ${{ github.event.inputs.server_port || '10443' }}
         run: |
@@ -73,7 +84,6 @@ jobs:
         run: |
           mkdir -p out
           APK_PATH=$(find teamgram-android/TMessagesProj_App/build/outputs/apk -name "*.apk" | head -n 1)
-          echo "Built APK: $APK_PATH"
           cp "$APK_PATH" out/SchizoGram-Official.apk
           ls -lh out/SchizoGram-Official.apk
 
