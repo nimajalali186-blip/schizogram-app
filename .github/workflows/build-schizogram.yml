@@ -78,7 +78,7 @@ jobs:
         working-directory: teamgram-android
         run: |
           chmod +x gradlew
-          ./gradlew :TMessagesProj_App:assembleArm64Debug --no-daemon --parallel --build-cache -Dorg.gradle.jvmargs="-Xmx5120m -XX:MaxMetaspaceSize=1024m"
+          ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon --parallel --build-cache -Dorg.gradle.jvmargs="-Xmx5120m -XX:MaxMetaspaceSize=1024m"
 
       - name: Prepare Output APK
         run: |
