@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, re, shutil, struct, sys, zlib
+import copy, json, os, re, shutil, struct, sys, zlib
 from pathlib import Path
 
 APP_NAME = "SchizoGram"
@@ -16,10 +16,36 @@ if BUILD_MODE == "telegram":
         txt = gp.read_text(encoding="utf-8")
         txt = re.sub(r'^APP_PACKAGE=.*$', f'APP_PACKAGE={CUSTOM_PKG}', txt, flags=re.M)
         gp.write_text(txt, encoding="utf-8")
-    for gs in REPO_ROOT.rglob("google-services.json"):
-        txt = gs.read_text(encoding="utf-8")
-        if "org.telegram.messenger" in txt:
-            gs.write_text(txt.replace("org.telegram.messenger", CUSTOM_PKG), encoding="utf-8")
+
+# نگه داشتن همه‌ی پکیج‌های اصلی + اضافه کردن پکیج اسکیزوگرام در google-services.json
+for gs in REPO_ROOT.rglob("google-services.json"):
+    try:
+        data = json.loads(gs.read_text(encoding="utf-8"))
+        clients = data.get("client") or []
+        existing = {
+            c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+            for c in clients if isinstance(c, dict)
+        }
+        if clients:
+            base_client = clients[0]
+            for pkg in ("org.telegram.messenger", "org.telegram.messenger.beta", "org.telegram.messenger.web", CUSTOM_PKG, f"{CUSTOM_PKG}.beta"):
+                if pkg not in existing:
+                    cloned = copy.deepcopy(base_client)
+                    cloned.setdefault("client_info", {}).setdefault("android_client_info", {})["package_name"] = pkg
+                    clients.append(cloned)
+                    existing.add(pkg)
+            data["client"] = clients
+            gs.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception as e:
+        print(f"Warn patching {gs}: {e}")
+
+# محدود کردن بیلد NDK به arm64-v8a برای سرعت ۳ تا ۴ برابری
+for bg in (REPO_ROOT / "TMessagesProj/build.gradle", REPO_ROOT / "TMessagesProj_App/build.gradle"):
+    if bg.exists():
+        btxt = bg.read_text(encoding="utf-8")
+        new_btxt = re.sub(r'abiFilters\s+[^\n}]+', 'abiFilters "arm64-v8a"', btxt)
+        if new_btxt != btxt:
+            bg.write_text(new_btxt, encoding="utf-8")
 
 target_keys = ("AppName", "AppNameBeta", "AppNameShort", "AppNameRelease", "Page1Title")
 for xml_path in REPO_ROOT.rglob("strings.xml"):
